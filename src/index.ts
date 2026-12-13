@@ -1,18 +1,21 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import type {} from '@deepseek-ai/dsh-session-persistence'
+import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { IncomingMessage } from 'node:http'
+import { stat } from 'node:fs/promises'
 import { basename, isAbsolute, join, sep } from 'node:path'
-import { addUsage, calendar, foldSession, readTicket, statusOf, tokenKeys, tokenTotal, zeroTokens, zeroUsage } from './fold.ts'
+import { addUsage, calendar, createSessionFolder, readTicket, statusOf, tokenKeys, tokenTotal, zeroTokens, zeroUsage, type SessionFolder } from './fold.ts'
 import { loadCache, saveCache } from './cache.ts'
 import { registerCustomization } from './customization.ts'
+import { LegacyUsageKeyError, loadWasmUsage } from './usage-wasm.ts'
 import type { DashboardRow, FoldedSession, Snapshot, Ticket, Tokens, UsageHistory } from './types.ts'
 
 export const name = 'missher-dashboard'
 export const inject = ['agents', 'sessionPersistence', 'workspaceRegistry', 'webServer']
+const cacheHitBatchSize = 64
 
 export function allowedRequest(req: Pick<IncomingMessage, 'headers'>, port: number): boolean {
   const host = req.headers.host
@@ -20,8 +23,21 @@ export function allowedRequest(req: Pick<IncomingMessage, 'headers'>, port: numb
     && (req.headers.origin === undefined || req.headers.origin === `http://${host}`)
 }
 
+// Host revision strings are only comparable within a service instance.
+async function jsonlRevision(snapshot?: SessionPersistenceSnapshot): Promise<string | undefined> {
+  const location = snapshot?.location
+  if (snapshot?.formatStatus !== 'current' || location?.kind !== 'jsonl' || !isAbsolute(location.path)) return
+  try {
+    const info = await stat(location.path, { bigint: true })
+    if (info.isFile()) {
+      const { dev, ino, size, mtimeNs, ctimeNs } = info
+      return JSON.stringify([location.path, [dev, ino, size, mtimeNs, ctimeNs].join(':')])
+    }
+  } catch { /* A missing or inaccessible artifact must be checked by the Host. */ }
+}
+
 export class DashboardReader {
-  private cache = new Map<string, { revision: string; row: FoldedSession }>()
+  private cache = new Map<string, { revision: string; row: FoldedSession; fileRevision?: string }>()
   private failed = new Set<string>()
   private tickets: Ticket[] = []
   private superagent: Snapshot['superagent'] = 'unavailable'
@@ -41,6 +57,8 @@ export class DashboardReader {
   private needsSave = true
   private lifetime = new AbortController()
   private timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  private fallbackFold = createSessionFolder(this.timeZone)
+  private sessionFolder?: Promise<SessionFolder>
   private ctx: Context
   constructor(ctx: Context) {
     this.ctx = ctx
@@ -59,9 +77,10 @@ export class DashboardReader {
     if (!this.cacheFile) return
     const saved = await loadCache(this.cacheFile, this.timeZone)
     if (!saved || this.lifetime.signal.aborted) return
-    // Persistence revisions only compare within one host service instance.
-    // Restored statistics can paint immediately, but every log is revalidated.
-    for (const row of saved.rows) this.cache.set(row.id, { revision: '', row })
+    for (const row of saved.rows) this.cache.set(row.id, {
+      revision: '', row, fileRevision: saved.fileRevisions?.[row.id],
+    })
+    this.needsSave = false
     this.tickets = saved.tickets
     this.totalSessions = saved.rows.length; this.updatedAt = this.cachedAt = saved.updatedAt
   }
@@ -113,39 +132,82 @@ export class DashboardReader {
     }
   }
 
+  private async loadSessionFolder(): Promise<SessionFolder> {
+    try {
+      const fold = createSessionFolder(this.timeZone, await loadWasmUsage())
+      let usable = true
+      return (header, events, inheritedEventCount) => {
+        if (usable) {
+          try { return fold(header, events, inheritedEventCount) }
+          catch (error) {
+            if (!(error instanceof LegacyUsageKeyError)) {
+              if (!(error instanceof WebAssembly.RuntimeError)) throw error
+              usable = false
+              console.warn('[missher-dashboard] Rust usage module stopped. Using TypeScript.')
+            }
+          }
+        }
+        return this.fallbackFold(header, events, inheritedEventCount)
+      }
+    } catch {
+      console.warn('[missher-dashboard] Rust usage module unavailable. Using TypeScript.')
+      return this.fallbackFold
+    }
+  }
+
   private async refresh(): Promise<void> {
     const signal = this.lifetime.signal
     try {
       const stored = await this.ctx.sessionPersistence.list({ signal })
       const live = new Map(this.ctx.agents.list().map(agent => [String(agent.id), agent]))
-      const entries = new Map(stored.map(item => [String(item.header.id), { header: item.header, revision: String(item.revision) }]))
+      const entries = new Map<string, { header: SessionPersistenceSnapshot['header']; revision: string; stored?: SessionPersistenceSnapshot }>(
+        stored.map(item => [String(item.header.id), { header: item.header, revision: String(item.revision), stored: item }]),
+      )
       for (const [id, agent] of live) entries.set(id, { header: agent.session.header, revision: `live:${agent.session.seq}` })
       this.totalSessions = entries.size; this.scanned = 0
       const queue = [...entries.values()].sort((a, b) => Number(live.has(String(b.header.id))) - Number(live.has(String(a.header.id))) || b.header.createdAt - a.header.createdAt)
       const worker = async () => {
+        let cacheHitsInBatch = 0
         while (queue.length && !signal.aborted) {
           const entry = queue.shift()!, id = String(entry.header.id)
+          let cacheHit = false
           try {
             const previous = this.cache.get(id), agent = this.ctx.agents.get(entry.header.id)
             const revision = agent ? `live:${agent.session.header.createdAt}:${agent.session.seq}` : `${entry.header.createdAt}:${entry.revision}`
-            if (previous?.revision !== revision || this.failed.has(id)) {
-              let row: FoldedSession
-              if (agent) row = foldSession(agent.session.header, agent.session.snapshotEvents(), this.timeZone, agent.session.inheritedEventCount)
-              else {
-                const handle = await this.ctx.sessionPersistence.open(entry.header.id, 'read', { signal })
-                try { row = foldSession(handle.header, (await handle.read(0, undefined, { signal })).events, this.timeZone, handle.inheritedEventCount) }
-                finally { await handle.close() }
+            cacheHit = previous?.revision === revision && !this.failed.has(id)
+            if (!cacheHit) {
+              const file = agent ? undefined : await jsonlRevision(entry.stored)
+              if (file !== undefined && previous?.revision === '' && previous.fileRevision === file && !this.failed.has(id)) {
+                this.cache.set(id, { ...previous, revision })
+                cacheHit = true
+              } else {
+                const fold = await (this.sessionFolder ??= this.loadSessionFolder())
+                if (signal.aborted) break
+                let row: FoldedSession
+                let fileRevision: string | undefined
+                if (agent) row = fold(agent.session.header, agent.session.snapshotEvents(), agent.session.inheritedEventCount)
+                else {
+                  const handle = await this.ctx.sessionPersistence.open(entry.header.id, 'read', { signal })
+                  try { row = fold(handle.header, (await handle.read(0, undefined, { signal })).events, handle.inheritedEventCount) }
+                  finally { await handle.close() }
+                  // Reuse a fold after restart only if the published artifact stayed stable throughout the read.
+                  if (file !== undefined && await jsonlRevision(entry.stored) === file && !this.ctx.agents.get(entry.header.id)) {
+                    fileRevision = file
+                  }
+                }
+                if (!signal.aborted) { this.cache.set(id, { revision, row, fileRevision }); this.needsSave = true }
               }
-              if (!signal.aborted) { this.cache.set(id, { revision, row }); this.needsSave = true }
             }
             this.failed.delete(id)
           } catch {
             if (signal.aborted) break
             this.failed.add(id)
-            if (!this.cache.has(id)) this.cache.set(id, { revision: '', row: foldSession(entry.header, [], this.timeZone) })
+            if (!this.cache.has(id)) this.cache.set(id, { revision: '', row: this.fallbackFold(entry.header, []) })
           }
           this.scanned++
-          // Give the host's active conversations a chance to run between folds.
+          // Yield after each fold, and periodically while checking cached revisions.
+          if (cacheHit && ++cacheHitsInBatch < cacheHitBatchSize) continue
+          cacheHitsInBatch = 0
           await new Promise(resolve => setTimeout(resolve, 0))
         }
       }
@@ -159,7 +221,9 @@ export class DashboardReader {
         this.needsSave = false
         try {
           await saveCache(this.cacheFile, { version: 1, timeZone: this.timeZone, updatedAt: this.updatedAt,
-            rows: [...this.cache.values()].map(value => value.row), tickets: this.tickets, superagent: this.superagent })
+            rows: [...this.cache.values()].map(value => value.row),
+            fileRevisions: Object.fromEntries([...this.cache].flatMap(([id, value]) => value.fileRevision === undefined ? [] : [[id, value.fileRevision]])),
+            tickets: this.tickets, superagent: this.superagent })
           this.cacheError = false
         } catch { this.needsSave = true; this.cacheError = true }
       }
@@ -231,7 +295,7 @@ export class DashboardReader {
       for (const ticket of this.tickets) {
         if (ticket.sessionId && this.cache.has(ticket.sessionId)) continue
         const id = ticket.sessionId || `ticket:${ticket.id}`
-        const row = makeRow(foldSession({ id, createdAt: ticket.updatedAt, cwd: ticket.directory }, [], this.timeZone), ticket)
+        const row = makeRow(this.fallbackFold({ id, createdAt: ticket.updatedAt, cwd: ticket.directory }, []), ticket)
         row.lifetimeTokens = null
         if (ticket.sessionId) row.unavailable = true
         rows.push(row)

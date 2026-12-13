@@ -32,14 +32,77 @@ function usageOf(event: LogEvent): unknown {
   for (let i = stream.length - 1; i >= 0; i--) if (stream[i]?.type === 'chunk' && stream[i]?.chunk?.type === 'usage') return stream[i].chunk.usage
 }
 
-export function foldSession(header: Header, events: readonly LogEvent[], timeZone: string, inheritedEventCount = 0): FoldedSession {
+type LocalHour = (time: number) => string
+type FoldedUsage = Pick<FoldedSession, 'hours' | 'lifetime'>
+export type SessionFolder = (header: Header, events: readonly LogEvent[], inheritedEventCount?: number) => FoldedSession
+
+export interface SessionUsage {
+  turnStarted(turn: unknown, at: number): void
+  turnEnded(turn: unknown, at: number): void
+  toolCalled(at: number): void
+  retryStarted(turn: unknown, step: unknown): void
+  sample(turn: unknown, step: unknown, at: number, value: unknown): void
+  finish(): FoldedUsage
+}
+export type StartSessionUsage = (localHour: LocalHour) => SessionUsage
+
+function startTypeScriptUsage(localHour: LocalHour): SessionUsage {
+  const hours: FoldedUsage['hours'] = {}
+  const hour = (at: number) => hours[localHour(at)] ??= zeroUsage()
+  const samples = new Map<string, { at: number; tokens?: Tokens }>()
+  const attempts = new Map<string, number>()
+  const turns = new Map<unknown, number>()
+  return {
+    turnStarted(turn, at) { turns.set(turn, at) },
+    turnEnded(turn, at) {
+      const start = turns.get(turn)
+      turns.delete(turn)
+      if (start !== undefined && at >= start) {
+        const usage = hour(at)
+        usage.turns++
+        usage.durationMs += at - start
+      }
+    },
+    toolCalled(at) { hour(at).toolCalls++ },
+    retryStarted(turn, step) {
+      const key = `${turn}:${step}`
+      attempts.set(key, (attempts.get(key) ?? 0) + 1)
+    },
+    sample(turn, step, at, value) {
+      const request = `${turn}:${step}`
+      const key = `${request}:${attempts.get(request) ?? 0}`
+      const tokens = buckets(value)
+      // A settled message can repeat its attempt's usage.
+      if (tokens || !samples.has(key)) samples.set(key, { at, tokens })
+    },
+    finish() {
+      let accepted = 0
+      for (const sample of samples.values()) {
+        const usage = hour(sample.at)
+        if (!sample.tokens || !Number.isSafeInteger(accepted + tokenTotal(sample.tokens))) { usage.missing++; continue }
+        accepted += tokenTotal(sample.tokens); usage.reported++
+        for (const key of tokenKeys) usage.tokens[key] += sample.tokens[key]
+      }
+      const lifetime = zeroUsage()
+      for (const usage of Object.values(hours)) addUsage(lifetime, usage)
+      return { hours, lifetime }
+    },
+  }
+}
+
+export function createSessionFolder(timeZone: string, startUsage: StartSessionUsage = startTypeScriptUsage): SessionFolder {
   const localHour = calendar(timeZone)
+  return (header, events, inheritedEventCount = 0) => fold(header, events, localHour, inheritedEventCount, startUsage(localHour))
+}
+
+export function foldSession(header: Header, events: readonly LogEvent[], timeZone: string, inheritedEventCount = 0): FoldedSession {
+  return createSessionFolder(timeZone)(header, events, inheritedEventCount)
+}
+
+function fold(header: Header, events: readonly LogEvent[], localHour: LocalHour, inheritedEventCount: number, usage: SessionUsage): FoldedSession {
   const row: FoldedSession = { id: header.id, title: '', cwd: header.cwd ?? '', createdAt: header.createdAt,
     updatedAt: header.createdAt, origin: header.origin, parentId: header.parentSession, agentPreset: header.agentPreset, todos: null,
     openTurn: false, approvals: 0, pendingTools: [], activity: [], lifetime: zeroUsage(), hours: {} }
-  const hour = (at: number): Usage => row.hours[localHour(at)] ??= zeroUsage()
-  const samples = new Map<string, { at: number; tokens?: Tokens }>()
-  const attempts = new Map<string, number>(), turns = new Map<number, number>()
   const approvals = new Set<string>(), tools = new Map<string, string>()
   const humanDays = new Set<string>()
   let goalId: string | undefined
@@ -60,16 +123,15 @@ export function foldSession(header: Header, events: readonly LogEvent[], timeZon
       if (!row.title) row.title = (Array.isArray(d.content) ? d.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join(' ') : '').slice(0, 100)
       activity(event)
     } else if (type === 'turn/start') {
-      row.openTurn = true; row.lastTurn = undefined; turns.set(d.turn, event.time); approvals.clear(); tools.clear(); activity(event)
+      row.openTurn = true; row.lastTurn = undefined; usage.turnStarted(d.turn, event.time); approvals.clear(); tools.clear(); activity(event)
     } else if (type === 'turn/end') {
       row.openTurn = false; row.lastTurn = d.reason?.kind; approvals.clear(); tools.clear()
-      const start = turns.get(d.turn); turns.delete(d.turn)
-      if (start !== undefined && event.time >= start) { hour(event.time).turns++; hour(event.time).durationMs += event.time - start }
+      usage.turnEnded(d.turn, event.time)
       activity(event, row.lastTurn)
     } else if (type === 'approval/asked') { approvals.add(d.id); activity(event, d.toolName)
     } else if (type === 'approval/decided') { approvals.delete(d.id); activity(event, d.outcome)
-    } else if (type === 'tool/call') { tools.set(d.callId, d.name); hour(event.time).toolCalls++; activity(event, d.name)
-    } else if (type === 'tool/ptc-dispatch-start') { hour(event.time).toolCalls++; activity(event, d.name)
+    } else if (type === 'tool/call') { tools.set(d.callId, d.name); usage.toolCalled(event.time); activity(event, d.name)
+    } else if (type === 'tool/ptc-dispatch-start') { usage.toolCalled(event.time); activity(event, d.name)
     } else if (type === 'tool/result') { tools.delete(d.message?.toolCallId); if (d.message?.isError) activity(event, 'error')
     } else if (type === 'todo/write' && Array.isArray(d.todos)) {
       row.todos = d.todos.filter((v: any) => typeof v.content === 'string' && ['pending', 'in_progress', 'completed'].includes(v.status)).map((v: any) => ({ content: v.content.slice(0, 600), status: v.status }))
@@ -84,22 +146,10 @@ export function foldSession(header: Header, events: readonly LogEvent[], timeZon
     } else if (type === 'user/message' && d.source?.kind === 'goal' && d.source.goalId === goalId && row.goal) {
       row.goal.rounds = Math.max(row.goal.rounds, d.source.round ?? 0)
     }
-    const step = `${d.turn}:${d.step}`
-    if (type === 'llm/retry-started') attempts.set(step, (attempts.get(step) ?? 0) + 1)
-    if (type === 'assistant/message' || type === 'assistant/attempt') {
-      const key = `${step}:${attempts.get(step) ?? 0}`, tokens = buckets(usageOf(event))
-      // The settled message can repeat an attempt's usage; retain only one sample per attempt.
-      if (tokens || !samples.has(key)) samples.set(key, { at: event.time, tokens })
-    }
+    if (type === 'llm/retry-started') usage.retryStarted(d.turn, d.step)
+    if (type === 'assistant/message' || type === 'assistant/attempt') usage.sample(d.turn, d.step, event.time, usageOf(event))
   }
-  let accepted = 0
-  for (const sample of samples.values()) {
-    const usage = hour(sample.at)
-    if (!sample.tokens || !Number.isSafeInteger(accepted + tokenTotal(sample.tokens))) { usage.missing++; continue }
-    accepted += tokenTotal(sample.tokens); usage.reported++
-    for (const key of tokenKeys) usage.tokens[key] += sample.tokens[key]
-  }
-  for (const usage of Object.values(row.hours)) addUsage(row.lifetime, usage)
+  Object.assign(row, usage.finish())
   row.humanDays = [...humanDays]
   row.approvals = approvals.size; row.pendingTools = [...new Set(tools.values())]; row.activity.reverse()
   return row

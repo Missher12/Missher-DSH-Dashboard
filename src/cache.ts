@@ -9,6 +9,7 @@ export interface SavedDashboard {
   timeZone: string
   updatedAt: number
   rows: FoldedSession[]
+  fileRevisions?: Record<string, string>
   tickets: Ticket[]
   superagent: Snapshot['superagent']
 }
@@ -39,7 +40,10 @@ export async function loadCache(file: string, timeZone: string): Promise<SavedDa
     const value = JSON.parse(await readFile(file, 'utf8'))
     if (object(value) && value.version === 1 && value.timeZone === timeZone && count(value.updatedAt)
       && Array.isArray(value.rows) && value.rows.every(row) && new Set(value.rows.map((r: FoldedSession) => r.id)).size === value.rows.length) {
-      return { version: 1, timeZone, updatedAt: value.updatedAt, rows: value.rows,
+      const fileRevisions = object(value.fileRevisions)
+        ? Object.fromEntries(Object.entries(value.fileRevisions).filter(([, stamp]) => typeof stamp === 'string'))
+        : undefined
+      return { version: 1, timeZone, updatedAt: value.updatedAt, rows: value.rows, fileRevisions,
         tickets: Array.isArray(value.tickets) ? value.tickets.filter(ticket) : [],
         superagent: value.superagent === 'available' || value.superagent === 'partial' ? value.superagent : 'unavailable' }
     }

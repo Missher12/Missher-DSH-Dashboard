@@ -11,7 +11,7 @@ import { DashboardReader } from '../src/index.ts'
 import { calendar, type LogEvent } from '../src/fold.ts'
 
 const at = Date.now()
-const session = (id: string, input: number): { header: { id: string; createdAt: number }; revision: string; events: LogEvent[] } => ({
+const session = (id: string, input: number): { header: { id: string; createdAt: number }; revision: string; events: LogEvent[]; formatStatus?: 'current'; location?: { kind: 'jsonl'; path: string } } => ({
   header: { id, createdAt: at - 1000 }, revision: 'same-token-in-different-hosts',
   events: [
     { seq: 0, time: at, type: 'session/title', data: { title: id } },
@@ -19,7 +19,7 @@ const session = (id: string, input: number): { header: { id: string; createdAt: 
   ] satisfies LogEvent[],
 })
 function reader(dir: string, sessions: ReturnType<typeof session>[], gate = Promise.resolve(), archivedSessionIds: string[] = [],
-  source?: { port: number; lifetime?: AbortSignal }, onList?: () => void) {
+  source?: { port: number; lifetime?: AbortSignal }, onList?: () => void, onOpen?: (id: string) => void) {
   return new DashboardReader({
     get: (key: string) => key === 'profileContext' ? { dir } : key === 'orchestrator' && source?.lifetime ? source : undefined,
     agents: { list: () => [], get: () => undefined },
@@ -27,6 +27,7 @@ function reader(dir: string, sessions: ReturnType<typeof session>[], gate = Prom
     sessionPersistence: {
       list: async () => { onList?.(); await gate; return sessions },
       open: async (id: string) => {
+        onOpen?.(id)
         const item = sessions.find(item => item.header.id === id)!
         return { header: item.header, inheritedEventCount: 0, read: async () => ({ events: item.events }), close: async () => {} }
       },
@@ -73,6 +74,54 @@ test('polling reports a slow scan as finished before starting another scan', asy
     await settled(host)
     assert.equal(scans, 2)
   } finally { release(); await host.dispose(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('a warm refresh checks a small batch without yielding for each unchanged session', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-dashboard-'))
+  const sessions = Array.from({ length: 16 }, (_, i) => session('cached-' + i, 25))
+  const host = reader(dir, sessions)
+  try {
+    const initial = await settled(host)
+    assert.equal(initial.scanned, sessions.length)
+    assert.equal((await host.snapshot(7, true)).scanning, true)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const refreshed = await host.snapshot(7)
+    assert.equal(refreshed.scanning, false)
+    assert.equal(refreshed.scanned, sessions.length)
+    assert.deepEqual(refreshed.rows, initial.rows)
+  } finally { await host.dispose(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('a changed session with a transient read failure keeps the saved result until retry', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-dashboard-'))
+  const changed = session('changed', 20)
+  const host = reader(dir, [session('cached', 25), changed])
+  const cacheFile = join(dir, '.dsh-dashboard', 'cache-v1.json')
+  try {
+    await settled(host)
+    const saved = await readFile(cacheFile, 'utf8')
+    changed.revision = 'new-revision'
+    let readFails = true
+    const updated = session(changed.header.id, 45)
+    Object.defineProperty(changed, 'events', { get() {
+      if (readFails) throw new Error('Session temporarily unreadable')
+      return updated.events
+    } })
+    await host.snapshot(7, true)
+    const partial = await settled(host)
+    assert.equal(partial.scanned, 2)
+    assert.equal(partial.failedSessions, 1)
+    const unavailable = partial.rows.find(row => row.id === changed.header.id)!
+    assert.equal(unavailable.unavailable, true)
+    assert.equal(unavailable.usage.tokens.uncachedInput, 20)
+    assert.equal(await readFile(cacheFile, 'utf8'), saved)
+
+    readFails = false
+    await host.snapshot(7, true)
+    const retried = await settled(host)
+    assert.equal(retried.failedSessions, 0)
+    assert.equal(retried.rows.find(row => row.id === changed.header.id)?.usage.tokens.uncachedInput, 45)
+  } finally { await host.dispose(); await rm(dir, { recursive: true, force: true }) }
 })
 
 test('a slow SuperAgent page cannot hold session totals or their cache and stopping it hides task rows', async () => {
@@ -166,6 +215,37 @@ test('restart displays saved statistics before scanning, then replaces changed a
     release(); await first.dispose(); await reopened?.dispose()
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('restart reopens only changed current JSONL sessions and drops deleted rows', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-dashboard-restart-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const stored = async (id: string, tokens: number) => {
+    const item = session(id, tokens)
+    const file = join(dir, id + '.jsonl')
+    await writeFile(file, String(tokens))
+    return { ...item, formatStatus: 'current' as const, location: { kind: 'jsonl' as const, path: file } }
+  }
+  const stable = await stored('stable', 30)
+  const changed = await stored('changed', 20)
+  const removed = await stored('deleted', 10)
+  const first = reader(dir, [stable, changed, removed])
+  try { assert.equal((await settled(first)).rows.length, 3) }
+  finally { await first.dispose() }
+
+  await rm(removed.location.path)
+  // A replacement must invalidate the row even if another Host instance reuses the opaque token.
+  await writeFile(changed.location.path, '120')
+  const opened: string[] = []
+  const second = reader(dir, [stable, { ...changed, events: session('changed', 120).events }],
+    Promise.resolve(), [], undefined, undefined, id => opened.push(id))
+  try {
+    const snapshot = await settled(second)
+    assert.deepEqual(opened, ['changed'])
+    assert.equal(snapshot.rows.length, 2)
+    assert.equal(snapshot.rows.find(row => row.id === 'changed')?.usage.tokens.uncachedInput, 120)
+    assert.equal(snapshot.rows.find(row => row.id === 'stable')?.usage.tokens.uncachedInput, 30)
+  } finally { await second.dispose() }
 })
 
 test('the snapshot preserves the reported hour before collapsing the trend into daily totals', async () => {
