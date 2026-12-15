@@ -2,14 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { addUsage, calendar, tokenKeys, tokenTotal, zeroTokens, zeroUsage } from '../fold.ts'
 import type { ReactNode } from 'react'
 import type { Snapshot, Tokens, DashboardRow } from '../types.ts'
-import { TokenChart, Sparkline, MiniProgress } from './charts.tsx'
+import { TokenChart, TokenData, Sparkline, MiniProgress } from './charts.tsx'
 import { acceptSnapshot, attentionStates, retainRowOrder, type SnapshotData } from './data.ts'
 import { RecentSessions } from './board.tsx'
 import type { T } from './locales.ts'
 import { numberFormat } from './numbers.ts'
 import { UsageStatistics } from './usage-stats.tsx'
 import { PluginCards, useLayoutPreference, usePluginCards } from './customize.tsx'
-import { useGlassRefraction } from './glass.tsx'
+import { Chevron, ProjectFilter } from './navigation.tsx'
 import { superagentPackage, type DashboardLayout, type PluginCard } from '../layout.ts'
 
 const completedGoal = (row: DashboardRow) => row.ticket ? row.ticket.stage === 'ended' && ['completed', 'merged'].includes(row.ticket.outcome ?? '') : row.goal?.phase === 'complete'
@@ -30,7 +30,6 @@ function Summary({ label, value, hint, tone, children }: {
 }
 export function App({ t, openSession, openPlugin }: AppProps) {
   const layout = useLayoutPreference()
-  const toolbarGlass = useGlassRefraction()
   const selectedCards = layout.plugins.filter(id => id !== superagentPackage)
   const inventory = usePluginCards(selectedCards)
   const cards = selectedCards.flatMap(id => inventory?.filter(card => card.id === id) ?? [])
@@ -98,18 +97,24 @@ export function App({ t, openSession, openPlugin }: AppProps) {
         <h1>{t('panel')}</h1>
         <div className="dd-meta"><span role={notice ? 'alert' : 'status'} className={notice ? 'dd-error' : undefined} title={notice || snapshot?.timeZone}>{notice || latest}</span></div>
       </div>
-      <div ref={toolbarGlass.ref} className="dd-controls dd-toolbar" role="group" aria-label={t('panel')}>
-        {toolbarGlass.optics}{projectControl}
-        <label className="dd-check"><input type="checkbox" checked={archived} onChange={event => setArchived(event.target.checked)} />{t('showArchived')}</label>
+      <div className="dd-toolbar" role="group" aria-label={t('panel')}>
+        <label className="dd-check">{t('showArchived')}<input role="switch" type="checkbox" checked={archived} onChange={event => setArchived(event.target.checked)} /></label>
         <div className="dd-segmented dd-range" role="group" aria-label={t('range')}>
-          {([1, 7, 30] as const).map(value => <button key={value} type="button" aria-pressed={days === value} onClick={() => {
+          {([1, 7, 30] as const).map(value => <button key={value} type="button" aria-pressed={days === value} onKeyDown={event => {
+            const buttons = event.currentTarget.parentElement!.querySelectorAll('button')
+            const i = Array.from(buttons).indexOf(event.currentTarget)
+            const next = event.key === 'ArrowLeft' ? (i + 2) % 3 : event.key === 'ArrowRight' ? (i + 1) % 3 :
+              event.key === 'Home' ? 0 : event.key === 'End' ? 2 : -1
+            if (next >= 0) { event.preventDefault(); buttons[next].focus(); buttons[next].click() }
+          }} onClick={() => {
             setDays(value)
             setSnapshot(snapshots.get(value) ?? snapshot)
           }}>{t(value === 1 ? 'today' : value === 7 ? 'week' : 'month')}</button>)}
         </div>
         <button type="button" className="dd-button dd-toolbar-refresh" aria-label={t('refresh')} title={t('refresh')}
-          onClick={refresh} disabled={busy} aria-busy={busy}><svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M12.8 6A5 5 0 1 0 13 9M13 2v4H9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg></button>
+          onClick={refresh} disabled={busy} aria-busy={busy}><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><path d="M12.8 6A5 5 0 1 0 13 9M13 2v4H9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg></button>
       </div>
+      {projectControl}
     </header>)
   return <main className="dd-page" aria-busy={!snapshot || !snapshot.dataReady && snapshot.scanning || rangePending}>
     <SessionSection renderHeader={renderHeader} refresh={refresh} busy={busy} snapshot={snapshot} archived={archived} t={t}
@@ -120,6 +125,33 @@ function SessionSection({ snapshot, archived, t, openSession, openPlugin, refres
   snapshot: Snapshot | null; archived: boolean; refresh: () => void; busy: boolean; renderHeader: (project: ReactNode) => ReactNode
   layout: DashboardLayout; cards: PluginCard[]
 }) {
+  const [view, setView] = useState<'projects' | 'tokens' | null>(null)
+  const back = useRef<HTMLButtonElement>(null)
+  const origin = useRef<HTMLButtonElement | null>(null)
+  const drill = (target: 'projects' | 'tokens', button: HTMLButtonElement) => {
+    origin.current = button
+    setView(target)
+  }
+  useLayoutEffect(() => {
+    if (!view) {
+      if (origin.current) {
+        const target = origin.current.isConnected ? origin.current : document.querySelector<HTMLButtonElement>('.dd-page .dd-toolbar-refresh')
+        target?.focus()
+        origin.current = null
+      }
+      return
+    }
+    back.current?.focus()
+    back.current?.scrollIntoView({block:'start'})
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      setView(null)
+    }
+    window.addEventListener('keydown', escape, true)
+    return () => window.removeEventListener('keydown', escape, true)
+  }, [view])
   const [project, setProject] = useState('')
   const [projectLabel, setProjectLabel] = useState('')
   const [error, setError] = useState(false)
@@ -169,27 +201,35 @@ function SessionSection({ snapshot, archived, t, openSession, openPlugin, refres
   const superagentReady = layout.plugins.includes(superagentPackage) && (snapshot?.superagent === 'available' || snapshot?.superagent === 'partial')
   const showRecent = layout.sections.includes('recent')
   const promptTokens = data.usage.tokens.uncachedInput + data.usage.tokens.cacheRead + data.usage.tokens.cacheWrite
-  return <div className="dd-overview">
-    {renderHeader(
-      <label className="dd-select">
-        <span className="dd-visually-hidden">{title} · {t('project')}</span>
-        <select id="dd-project" value={project} onChange={event => selectProject(event.target.value)}>
-          <option value="">{t('allProjects')}</option>
-          {project && !data.projects.has(project) && <option value={project}>{projectLabel || project}</option>}
-          {[...data.projects].sort((a, b) => a[1].localeCompare(b[1])).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        </select>
-      </label>)}
+  const choices = useMemo(() => {
+    const options = [...data.projects].sort((a,b) => a[1].localeCompare(b[1]))
+    if (project && !data.projects.has(project)) options.unshift([project, projectLabel || project])
+    options.unshift(['', t('allProjects')])
+    return options
+  }, [data.projects, project, projectLabel, t])
+  const projectProps = { choices, project, t, label: title + ' · ' + t('project'), selectProject }
+  const cachePercent = data.usage.reported && promptTokens ? numberFormat(t('numberLocale')).percent(data.usage.tokens.cacheRead / promptTokens) : null
+  return <>
+    {view && <section className="dd-subview" aria-labelledby="dd-subtitle">
+      <button type="button" className="dd-back" ref={back} onClick={() => setView(null)}><Chevron back/>{t('back')}</button>
+      <h1 id="dd-subtitle">{t(view === 'projects' ? 'project' : 'chartData')}</h1>
+      {view === 'projects' ?
+        <ProjectFilter {...projectProps} selectProject={id => {selectProject(id); setView(null)}} /> :
+        <TokenData series={data.series} keys={keys} tokens={data.usage.tokens} t={t} />}
+    </section>}
+    <div className="dd-overview" hidden={!!view}>
+    {renderHeader(<ProjectFilter {...projectProps} open={button => drill('projects', button)} />)}
     {error && <p className="dd-notice dd-error" role="alert">{t('openError')}</p>}
     <section className="dd-stats" aria-label={t('sessionOverview')}>
       <Summary tone="running" label={t('running')} value={snapshot ? <>{data.scoped.filter(r=>r.running).length}<small> / {data.scoped.length}</small></> : '—'} hint={t('liveNow')} />
       <Summary label={t('completed')} value={<Ratio done={data.complete} total={data.goals.length}/>} hint={t('goalsCount')}><MiniProgress value={data.complete} total={data.goals.length}/></Summary>
       <Summary tone="attention" label={t('needAttention')} value={snapshot ? String(data.scoped.filter(r=>attentionStates.has(r.status)).length) : '—'} hint={t('liveNow')} />
-      <Summary label={t('cache')} value={data.usage.reported && promptTokens ? numberFormat(t('numberLocale')).percent(data.usage.tokens.cacheRead/promptTokens) : '—'} hint={t('cacheRatio')}>
+      <Summary label={t('cache')} value={cachePercent ? <>{cachePercent.slice(0,-1)}<small>%</small></> : '—'} hint={t('cacheRatio')}>
         {data.usage.reported > 0 && promptTokens > 0 && <MiniProgress value={data.usage.tokens.cacheRead} total={promptTokens} />}
       </Summary>
     </section>
     <div className={showRecent ? 'dd-board' : 'dd-board dd-without-recent'}>
-      <TokenChart series={data.series} keys={keys} tokens={data.usage.tokens} reported={data.usage.reported} t={t} />
+      <TokenChart open={button => drill('tokens', button)} series={data.series} keys={keys} tokens={data.usage.tokens} reported={data.usage.reported} t={t} />
       {showRecent && <RecentSessions rows={data.scoped} ready={!!snapshot} onSelect={selectSession} t={t} />}
       {layout.sections.includes('usage') && <UsageStatistics history={snapshot?.usageHistory} today={snapshot?.today} zone={snapshot?.timeZone} project={project} archived={archived} t={t} refresh={refresh} busy={busy} />}
     </div>
@@ -204,5 +244,6 @@ function SessionSection({ snapshot, archived, t, openSession, openPlugin, refres
       <p className="dd-source-notice" role="status">{snapshot?.superagent === 'partial' ? t('sourcePartial') : '\u00a0'}</p>
     </section>}
     <PluginCards cards={cards} openPlugin={openPlugin} t={t} />
-  </div>
+    </div>
+  </>
 }

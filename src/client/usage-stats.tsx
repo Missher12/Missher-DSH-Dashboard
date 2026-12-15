@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react'
 import type { UsageHistory } from '../types.ts'
 import type { T } from './locales.ts'
 import { numberFormat } from './numbers.ts'
@@ -17,18 +17,70 @@ const chooseColor = (value: string) => {
   window.dispatchEvent(new StorageEvent('storage', { key: paletteKey, newValue: value || null }))
 }
 function Palette({ color, t }: { color: string; t: T }) {
-  const input = useRef<HTMLInputElement>(null), isPreset = presets.some(([hex]) => hex === color)
-  return <span className="dd-usage-palette">
-    <label className="dd-select">
-      <span className="dd-visually-hidden">{t('particleColor')}</span>
-      <select value={isPreset ? color : 'current'} onChange={e => {
-        if (e.target.value === 'custom') input.current?.click(); else chooseColor(e.target.value)
-      }}>
-        {presets.map(([hex,key])=><option key={key} value={hex}>{t(key)}</option>)}
-        {!isPreset && <option value="current">{color}</option>}<option value="custom">{t('customColor')}</option>
-      </select>
-    </label>
-    <input ref={input} type="color" tabIndex={-1} aria-label={t('customColor')} value={color || '#4d6bfe'} onChange={e=>chooseColor(e.target.value)}/>
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLSpanElement>(null), input = useRef<HTMLInputElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const restore = useRef(false)
+  const close = () => { restore.current = true; setOpen(false) }
+  const preset = presets.find(([hex]) => hex === color)
+  const custom = !preset
+  useLayoutEffect(() => {
+    if (!open) {
+      if (restore.current) trigger.current?.focus({preventScroll:true})
+      restore.current = false
+      return
+    }
+    root.current?.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus({preventScroll:true})
+    const outside = (event: Event) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+    }
+    const picker = input.current
+    const commit = () => { if (picker) chooseColor(picker.value); close() }
+    picker?.addEventListener('change', commit)
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('focusin', outside, true)
+    window.addEventListener('keydown', escape, true)
+    return () => {
+      picker?.removeEventListener('change', commit)
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('focusin', outside, true)
+      window.removeEventListener('keydown', escape, true)
+    }
+  }, [open])
+  function navigate(event: KeyboardEvent<HTMLSpanElement>) {
+    const buttons = Array.from(event.currentTarget.querySelectorAll('button'))
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    const next = event.key === 'ArrowRight' ? (index + 1) % buttons.length :
+      event.key === 'ArrowLeft' ? (index + buttons.length - 1) % buttons.length :
+      event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : -1
+    if (next >= 0) { event.preventDefault(); buttons[next].focus({preventScroll:true}) }
+  }
+  return <span className="dd-usage-palette" ref={root}>
+    <button type="button" ref={trigger} className="dd-palette-trigger" hidden={open} aria-expanded={open}
+      title={preset ? t(preset[1]) : color}
+      onClick={() => setOpen(true)}>
+      <span aria-hidden="true"><i/><i/><i/></span>{t('colorMenu')}
+    </button>
+    {open && <span className="dd-palette-tray" role="group" aria-label={t('particleColor')} onKeyDown={navigate}>
+      {presets.map(([hex,key]) => <button type="button" key={key} aria-pressed={color === hex}
+        title={t(key)} aria-label={t(key)} onClick={() => {chooseColor(hex); close()}}>
+        <i style={{backgroundColor:hex || 'var(--dd-accent)'}}/>
+      </button>)}
+      <span className="dd-separator" aria-hidden="true"/>
+      <button type="button" aria-pressed={custom} title={custom ? color : t('customColor')} aria-label={t('customColor')} onClick={() => input.current?.click()}>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="M2 8h12M8 2v12" stroke="currentColor" strokeWidth="1.5"/></svg>
+      </button>
+      <button type="button" title={t('closePalette')} aria-label={t('closePalette')} onClick={close}>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="m3 3 10 10M13 3 3 13" stroke="currentColor" strokeWidth="1.5"/></svg>
+      </button>
+      <input hidden ref={input} type="color" aria-label={t('customColor')} defaultValue={color || presets[2][0]} />
+    </span>}
   </span>
 }
 
@@ -63,7 +115,7 @@ function ParticleChart({model, t, palette}: { model: UsageModel | null; t: T; pa
   const choose = (m: ParticleMode) => { setMode(m); setHover(null); setPinned(null) }
   const caption = (v: (typeof cells)[number]) => (mode==='daily' ? v.date : mode==='weekly' ? v.from+' – '+v.to : t('through')+' '+v.to) + ' · ' + (v.value === null ? t('noUsage') : exact(v.value)+' Token')
   const reading = hover ?? pinned, shown = reading !== null ? cells[reading] : null
-  const column = Math.floor((reading ?? 0)/particleDaysPerWeek), selected = cursor ?? cells.findIndex(v=>v.date===model?.today)
+  const selected = cursor ?? cells.findIndex(v=>v.date===model?.today)
   return <div className="dd-usage-activity">
     <div className="dd-usage-row"><div className="dd-usage-title"><h3>{t('tokenActivity')}</h3><Palette color={palette} t={t}/></div>
       <div className="dd-usage-tabs" role="tablist" aria-label={t('tokenActivity')}>{modes.map((m,i)=><button type="button" role="tab" key={m} id={'dd-usage-'+m}
@@ -73,14 +125,17 @@ function ParticleChart({model, t, palette}: { model: UsageModel | null; t: T; pa
         }}>{t(m)}</button>)}</div>
     </div>
     <div id="dd-particle-panel" role="tabpanel" aria-labelledby={'dd-usage-'+mode} className="dd-particle-panel">
-      {shown && <div className="dd-particle-tip" role="tooltip" data-edge={column<8?'left':column>=particleWeeks-8?'right':'middle'} style={{left:((column+.5)/particleWeeks*100)+'%'}}>{caption(shown)}</div>}
       <div className="dd-particles" style={particleGrid} aria-label={t('particleRange')} role="group" onMouseLeave={()=>setHover(null)}>
-        {model ? cells.map((v,i)=><button type="button" className="dd-particle" data-date={v.date} data-index={i} data-level={v.level} data-tokens={v.value??undefined} key={v.date}
+        {model ? cells.map((v,i)=><button type="button" className="dd-particle" data-date={v.date} data-index={i} data-level={Math.ceil(v.level * 4 / 5)} data-tokens={v.value??undefined} key={v.date}
           tabIndex={i===selected?0:-1} aria-label={caption(v)} onMouseEnter={()=>setHover(i)} onFocus={()=>{setCursor(i);setHover(i)}} onBlur={()=>setHover(null)}
           onClick={()=>setPinned(prev=>prev===i?null:i)} onKeyDown={e=>{if(e.key==='Escape'){setPinned(null);setHover(null)}else moveCell(e,i,particleCount,true)}}/>)
           : Array.from({length:particleCount},(_,i)=><i key={i} className="dd-particle" aria-hidden="true"/>)}
       </div>
       <div className="dd-usage-months" aria-hidden="true">{months.map(m=><span key={m.date}>{m.name}</span>)}</div>
+      <div className="dd-particle-meta">
+        {shown ? <span role="tooltip">{caption(shown)}</span> : <span>{t('particleRange')}</span>}
+        <span className="dd-scale" aria-hidden="true">{t('less')}{[0,1,2,3,4].map(n => <i key={n} data-level={n}/>)}{t('moreHeat')}</span>
+      </div>
     </div>
   </div>
 }
@@ -95,7 +150,7 @@ function Hourly({model,t,refresh,busy,zone}: {model: UsageModel | null; t:T; ref
   return <section className="dd-usage-hourly" aria-label={t('hourActivity')}>
     <div className="dd-usage-row"><div className="dd-usage-title"><h3>{t('hourActivity')}</h3><small>{t('today')} · {model?.today.slice(5).replace('-','/') ?? '—'}</small></div>
       <div className="dd-hour-meta" title={overview}><small>{t('dayTotal')}</small> <strong title={total!==null?exact(total)+' Token':undefined}>{total===null?'—':compact(total)}</strong> {total!==null && <small>Token</small>}
-        <button type="button" aria-label={t('refresh')} title={t('refresh')} disabled={busy} onClick={refresh}><svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><path d="M12.8 6A5 5 0 1 0 13 9M13 2v4H9" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg></button>
+        <button type="button" aria-label={t('refresh')} title={t('refresh')} disabled={busy} onClick={refresh}><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true"><path d="M12.8 6A5 5 0 1 0 13 9M13 2v4H9" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg></button>
       </div></div>
     <div className="dd-hour-plot"><div className="dd-hour-guide" aria-hidden="true"><span>{max?compact(max):''}</span><span>0</span></div>
       <div className="dd-hour-bars" role="group" aria-label={t('hourActivity')} aria-description={overview} onMouseLeave={()=>setHover(null)}>
@@ -114,14 +169,29 @@ export const UsageStatistics = memo(function UsageStatistics({history,today,proj
   history?: UsageHistory[]; today?:string; project:string; archived:boolean; zone?:string; t:T; refresh:()=>void; busy:boolean
 }) {
   const model=useMemo(()=>history&&today?usageModel(history,today,project,archived):null,[history,today,project,archived])
-  const palette=useSyncExternalStore(subscribe,readColor), locale=t('numberLocale'), {compact,exact}=numberFormat(locale)
+  const palette = useSyncExternalStore(subscribe,readColor), locale = t('numberLocale')
+  const {parts,exact} = numberFormat(locale)
   const metrics = [
-    [t('totalTokens'),model?.total,compact],[t('peakDaily'),model?.peak,compact],[t('longestSession'),model?.longestMs,(v:number)=>duration(v,locale==='zh-CN')],
-    [t('currentStreak'),model?.current,exact],[t('longestStreak'),model?.longest,exact]
+    [t('totalTokens'),model?.total],[t('peakDaily'),model?.peak],[t('longestSession'),model?.longestMs],
+    [t('currentStreak'),model?.current],[t('longestStreak'),model?.longest]
   ] as const
+  function metric(index: number, value: number) {
+    if (index < 2) {
+      const {number, scale} = parts(value)
+      return <>{number}{scale && <small>{scale}</small>}</>
+    }
+    if (index === 2) return duration(value, locale === 'zh-CN').split(' ').map(part =>
+      <span key={part}>{part.slice(0,-1)}<small>{part.slice(-1)}</small></span>)
+    return <>{exact(value)}<small>{t('dayUnit')}</small></>
+  }
   return <section className="dd-feature dd-usage-card" aria-labelledby="dd-usage-title" style={{'--du-accent':palette||'var(--dd-accent)'} as CSSProperties}>
     <div className="dd-card-head"><h2 id="dd-usage-title">{t('heatTitle')}</h2><small>{t('allHistory')}</small></div>
-    <dl className="dd-usage-metrics">{metrics.map(([label,v,format],i)=><div key={label}><dt title={label}>{label}</dt><dd title={v==null?undefined:i<2?exact(v)+' Token':format(v)}>{v==null?'—':format(v)}</dd></div>)}</dl>
+    <dl className="dd-usage-metrics">{metrics.map(([label,v],i) =>
+      <div key={label}><dt>{label}</dt>
+        <dd title={v == null ? undefined : i < 2 ? exact(v)+' Token' : i === 2 ? duration(v,locale==='zh-CN') : exact(v)+t('dayUnit')}>
+          {v == null ? '—' : metric(i,v)}
+        </dd>
+      </div>)}</dl>
     <div className="dd-usage-panels"><ParticleChart model={model} t={t} palette={palette}/>
       <Hourly model={model} t={t} refresh={refresh} busy={busy} zone={zone}/></div>
   </section>

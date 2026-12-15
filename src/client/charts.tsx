@@ -1,4 +1,5 @@
-import { useId, useState, type ReactNode, type CSSProperties } from 'react'
+import { Chevron } from './navigation.tsx'
+import { useState, type ReactNode } from 'react'
 import { tokenTotal, zeroTokens } from '../fold.ts'
 import type { DashboardRow, Status, Tokens } from '../types.ts'
 import type { T } from './locales.ts'
@@ -28,7 +29,11 @@ export function Sparkline({ values }: { values: number[] }) {
 
 export function MiniProgress({ value, total, ring = false }: { value: number; total: number; ring?: boolean }) {
   const amount = total ? Math.min(100, value / total * 100) : 0
-  if (ring) return <span className="dd-mini-ring" aria-hidden="true" style={{visibility:total?'visible':'hidden','--dd-progress':amount+'%'} as CSSProperties}><b>{Math.round(amount)}%</b></span>
+  if (ring) return <span className="dd-mini-ring" aria-hidden="true" style={{visibility:total?'visible':'hidden'}}>
+    <svg viewBox="0 0 40 40" fill="none" strokeWidth="3">
+      <circle cx="20" cy="20" r="18" stroke="var(--dd-line)" />
+      <circle cx="20" cy="20" r="18" pathLength="100" stroke="currentColor" strokeDasharray={amount + ' 100'} transform="rotate(-90 20 20)" />
+    </svg><b>{Math.round(amount)}%</b></span>
   return <span className="dd-completion" aria-hidden="true" style={{ visibility: total ? 'visible' : 'hidden' }}>
     <small>{Math.round(amount)}%</small><span className="dd-mini-progress"><i style={{ width: amount + '%' }} /></span>
   </span>
@@ -110,11 +115,23 @@ export function DistributionChart({ rows, t }: { rows: DashboardRow[]; t: T }) {
   })}</div>
 }
 
-export function TokenChart({ series, keys, tokens, reported, t }: { series: Record<string, Tokens>; keys: string[]; tokens: Tokens; reported: number; t: T }) {
+type TokenProps = { series: Record<string, Tokens>; keys: string[]; tokens: Tokens; t: T }
+
+export function TokenData({series, keys, tokens, t}: TokenProps) {
+  const used = usedTokenKeys(tokens)
+  const { exact } = numberFormat(t('numberLocale'))
+  return <table className="dd-data">
+    <thead><tr><th scope="col">{t('time')}</th>{used.map(key => <th scope="col" key={key}>{t(key)}</th>)}</tr></thead>
+    <tbody>{keys.map(key => <tr key={key}><th scope="row">{shortTime(key)}</th>
+      {used.map(type => <td key={type} data-label={t(type)}>{exact((series[key] ?? zeroTokens())[type])}</td>)}
+    </tr>)}</tbody>
+  </table>
+}
+
+export function TokenChart({ series, keys, tokens, reported, t, open }: TokenProps & { reported: number; open: (button: HTMLButtonElement) => void }) {
   const { exact } = numberFormat(t('numberLocale'))
   const [hidden, setHidden] = useState<string[]>([])
   const [hover, setHover] = useState<string | null>(null)
-  const fillId = useId()
   const used = usedTokenKeys(tokens)
   const active = used.filter(key => !hidden.includes(key))
   const points = keys.map(key => series[key] ?? zeroTokens())
@@ -128,17 +145,12 @@ export function TokenChart({ series, keys, tokens, reported, t }: { series: Reco
   const marker = hovered >= 0 ? hovered : totals.indexOf(Math.max(...totals))
   return <section className="dd-feature dd-token-line" aria-labelledby="dd-line-title">
     <div className="dd-card-head"><div><h2 id="dd-line-title">{t('chartTokens')}</h2><MetricNumber value={reported ? total : null} unit="Token" t={t} /></div>
-      {used.length > 0 && <details className="dd-data"><summary>{t('chartData')}</summary><div className="dd-table-scroll"><table>
-        <thead><tr><th>{t('time')}</th>{used.map(key => <th key={key}>{t(key)}</th>)}</tr></thead>
-        <tbody>{keys.map((key, i) => <tr key={key}><th>{shortTime(key)}</th>{used.map(type => <td key={type}>{exact(points[i][type])}</td>)}</tr>)}</tbody>
-      </table></div></details>}
+      {used.length > 0 && <button type="button" className="dd-drill" onClick={e => open(e.currentTarget)}>{t('chartData')}<Chevron/></button>}
     </div>
     <div className="dd-legend dd-token-legend">{used.map(key => <button key={key} disabled={!reported} aria-pressed={!hidden.includes(key)}
       onClick={() => setHidden(list => list.includes(key) ? list.filter(value => value !== key) : [...list, key])}><i style={{ background: tokenColors[key] }} />{t(key)}</button>)}</div>
     {reported > 0 && keys.length ? <Plot keys={keys} max={max} t={t}>
       <svg className="dd-line-plot" viewBox="0 0 500 100" preserveAspectRatio="none" role="group" aria-label={t('chartTokens')}>
-        <defs><linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1" gradientUnits="objectBoundingBox"><stop stopColor="var(--dd-accent)" stopOpacity=".22" /><stop offset="1" stopColor="var(--dd-accent)" stopOpacity=".008" /></linearGradient></defs>
-        <path d={segments + ' L500,100 L0,100Z'} fill={'url(#' + fillId + ')'} />
         <path d={segments} fill="none" stroke="var(--dd-accent)" strokeWidth="2.6" vectorEffect="non-scaling-stroke" />
         {marker >= 0 && <line x1={x(marker)} x2={x(marker)} y1="0" y2="100" className="dd-crosshair" vectorEffect="non-scaling-stroke" />}
         {keys.map((key, index) => {
