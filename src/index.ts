@@ -7,7 +7,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { IncomingMessage } from 'node:http'
 import { stat } from 'node:fs/promises'
 import { basename, isAbsolute, join, sep } from 'node:path'
-import { addUsage, calendar, createSessionFolder, readTicket, statusOf, tokenKeys, tokenTotal, zeroTokens, zeroUsage, type SessionFolder } from './fold.ts'
+import { addUsage, sessionCalendar, createSessionFolder, readTicket, statusOf, tokenKeys, tokenTotal, zeroTokens, zeroUsage, type SessionFolder } from './fold.ts'
 import { loadCache, saveCache } from './cache.ts'
 import { registerCustomization } from './customization.ts'
 import { LegacyUsageKeyError, loadWasmUsage } from './usage-wasm.ts'
@@ -57,7 +57,8 @@ export class DashboardReader {
   private needsSave = true
   private lifetime = new AbortController()
   private timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-  private fallbackFold = createSessionFolder(this.timeZone)
+  private localHour = sessionCalendar(this.timeZone)
+  private fallbackFold = createSessionFolder(this.localHour)
   private sessionFolder?: Promise<SessionFolder>
   private ctx: Context
   constructor(ctx: Context) {
@@ -134,7 +135,7 @@ export class DashboardReader {
 
   private async loadSessionFolder(): Promise<SessionFolder> {
     try {
-      const fold = createSessionFolder(this.timeZone, await loadWasmUsage())
+      const fold = createSessionFolder(this.localHour, await loadWasmUsage())
       let usable = true
       return (header, events, inheritedEventCount) => {
         if (usable) {
@@ -242,7 +243,7 @@ export class DashboardReader {
         })
       }
     }
-    const today = calendar(this.timeZone)(now).slice(0, 10)
+    const today = this.localHour(now).slice(0, 10)
     const fromDate = new Date(Date.parse(`${today}T12:00:00Z`) - (days - 1) * 86400000).toISOString().slice(0, 10)
     const workspaces = this.ctx.workspaceRegistry.list().slice().sort((a, b) => b.path.length - a.path.length)
     const archived = new Set<string>(this.ctx.workspaceRegistry.archivedSessionIds)

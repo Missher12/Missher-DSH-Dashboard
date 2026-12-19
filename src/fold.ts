@@ -90,8 +90,22 @@ function startTypeScriptUsage(localHour: LocalHour): SessionUsage {
   }
 }
 
-export function createSessionFolder(timeZone: string, startUsage: StartSessionUsage = startTypeScriptUsage): SessionFolder {
-  const localHour = calendar(timeZone)
+// The Rust hour callback is hot. Request an ISO-like local hour without allocating
+// a parts array per event. ICU still resolves each instant, including DST changes.
+export function sessionCalendar(timeZone: string): LocalHour {
+  const { format } = new Intl.DateTimeFormat('sv-SE', { timeZone, calendar: 'gregory', numberingSystem: 'latn',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' })
+  let fallback: LocalHour | undefined
+  return time => {
+    const text = format(time)
+    if (/^\d{4}-\d{2}-\d{2} \d{2}$/.test(text)) return text.slice(0, 10) + 'T' + text.slice(11)
+    // Other ICU layouts, reduced locale data and unusual years use the original field lookup.
+    return (fallback ??= calendar(timeZone))(time)
+  }
+}
+
+export function createSessionFolder(timeZone: string | LocalHour, startUsage: StartSessionUsage = startTypeScriptUsage): SessionFolder {
+  const localHour = typeof timeZone === 'string' ? sessionCalendar(timeZone) : timeZone
   return (header, events, inheritedEventCount = 0) => fold(header, events, localHour, inheritedEventCount, startUsage(localHour))
 }
 

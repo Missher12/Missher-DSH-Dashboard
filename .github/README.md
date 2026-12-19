@@ -1,12 +1,14 @@
 # DSH 工作仪表盘
 
-**已支持最新版 DSH（0.3.0-rc.2）**
+**适配 DeepSeek Harness 0.3.0-rc.4**
 
-[DeepSeek Harness 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) 是宿主预发布版。本次在 macOS Intel 上验证了桌面端原位更新和配置、缓存保留，并在隔离的同版 Web 宿主中实测了侧栏入口、项目筛选、图表交互、Rust 汇总和缓存复用。其他平台尚未实测。
+0.4.10 在 macOS Intel 的隔离 DSH 0.3.0-rc.4 Web 宿主中验证了侧栏入口、项目筛选、缓存刷新、增量汇总和最近会话跳转。桌面端及其他平台尚未复测。
+
+本版复用本地小时格式器，减少现有 Rust 汇总模块回调 JavaScript 时创建的临时对象。界面、Rust 模块和缓存格式不变。以 15 和 150 个模拟会话交替测试，纯汇总耗时中位数分别下降约 62% 和 68%。同一宿主内 150 个会话的空缓存读取从 1,202 降至 1,166 毫秒，缓存全命中从 22 增至 24 毫秒。结果受读盘和调度影响，不能据此推算页面整体提速。
 
 ![Dashboard · 工作仪表盘（品牌插画）](../docs/images/cover-v2.png)
 
-当前版本 **0.4.9** · [下载 Release 安装包](https://github.com/Missher12/Missher-DSH-Dashboard/releases/tag/v0.4.9)
+当前版本 **0.4.10** · [下载 Release 安装包](https://github.com/Missher12/Missher-DSH-Dashboard/releases/tag/v0.4.10)
 
 从侧栏打开「工作仪表盘」，先选项目和时间范围，再查看 Token 趋势和最近会话。常用控件直接排在页头，统计与图表跟随宿主明暗主题。项目较多时可进入列表，超过 12 个选项时支持搜索。图表明细和项目列表都可以按 Esc 返回。
 
@@ -22,7 +24,7 @@
 
 ## 快速开始
 
-1. 从 [v0.4.9 Release](https://github.com/Missher12/Missher-DSH-Dashboard/releases/tag/v0.4.9) 下载 `.tgz` 安装包。
+1. 从 [v0.4.10 Release](https://github.com/Missher12/Missher-DSH-Dashboard/releases/tag/v0.4.10) 下载 `.tgz` 安装包。
 2. 在 DSH 插件管理页更新或安装 `@missher/dsh-dashboard` 并启用，按宿主提示重新加载。
 3. 从侧栏打开“工作仪表盘”，选择时间范围和项目。源码构建方法见[项目说明](../README.md)。
 
