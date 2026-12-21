@@ -8,7 +8,7 @@
 
 ![Dashboard · 工作仪表盘（品牌插画）](../docs/images/cover-v2.png)
 
-当前版本 **0.4.10** · [下载 Release 安装包](https://github.com/Missher12/Missher-DSH-Dashboard/releases/tag/v0.4.10)
+当前版本 **0.5.0** · [下载 Release 安装包](https://github.com/Missher12/Missher-DSH-Dashboard/releases/tag/v0.5.0)
 
 从侧栏打开「工作仪表盘」，先选项目和时间范围，再查看 Token 趋势和最近会话。常用控件直接排在页头，统计与图表跟随宿主明暗主题。项目较多时可进入列表，超过 12 个选项时支持搜索。图表明细和项目列表都可以按 Esc 返回。
 
@@ -24,7 +24,7 @@
 
 ## 快速开始
 
-1. 从 [v0.4.10 Release](https://github.com/Missher12/Missher-DSH-Dashboard/releases/tag/v0.4.10) 下载 `.tgz` 安装包。
+1. 从 [v0.5.0 Release](https://github.com/Missher12/Missher-DSH-Dashboard/releases/tag/v0.5.0) 下载 `.tgz` 安装包。
 2. 在 DSH 插件管理页更新或安装 `@missher/dsh-dashboard` 并启用，按宿主提示重新加载。
 3. 从侧栏打开“工作仪表盘”，选择时间范围和项目。源码构建方法见[项目说明](../README.md)。
 

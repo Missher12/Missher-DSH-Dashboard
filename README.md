@@ -8,7 +8,7 @@
 
 ![Dashboard · 工作仪表盘（品牌插画）](docs/images/cover-v2.png)
 
-`@missher/dsh-dashboard` 0.4.10，开发 SDK 为 DeepSeek Harness 0.2.1-rc.4。从 [v0.4.10 Release](https://github.com/Missher12/Missher-DSH-Dashboard/releases/tag/v0.4.10) 下载 `missher-dsh-dashboard-0.4.10.tgz`，在 DSH 插件管理页安装或更新并启用。从侧栏打开「工作仪表盘」，默认显示近 7 天。
+`@missher/dsh-dashboard` 0.5.0，开发 SDK 为 DeepSeek Harness 0.2.1-rc.4。从 [v0.5.0 Release](https://github.com/Missher12/Missher-DSH-Dashboard/releases/tag/v0.5.0) 下载 `missher-dsh-dashboard-0.5.0.tgz`，在 DSH 插件管理页安装或更新并启用。从侧栏打开「工作仪表盘」，默认显示近 7 天。
 
 ## 查看工作情况
 
@@ -54,4 +54,4 @@ pnpm pack --pack-destination dist
 
 开发提示：锁定的 SDK 0.2.1-rc.4 缺少会话文件位置的类型声明，单独执行 `pnpm run typecheck` 会报告 `SessionPersistenceSnapshot.location` 类型错误。
 
-在桌面插件管理页添加 `dist/missher-dsh-dashboard-0.4.10.tgz` 并启用。无需为其他插件更新或重新打包。
+在桌面插件管理页添加 `dist/missher-dsh-dashboard-0.5.0.tgz` 并启用。无需为其他插件更新或重新打包。
