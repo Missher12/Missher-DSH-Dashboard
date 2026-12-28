@@ -1,12 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
+import type { SessionLocation, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { IncomingMessage } from 'node:http'
 import { stat } from 'node:fs/promises'
-import { basename, isAbsolute, join, sep } from 'node:path'
+import { isAbsolute, join } from 'node:path'
+import { projectResolver } from './projects.ts'
 import { addUsage, sessionCalendar, createSessionFolder, readTicket, statusOf, tokenKeys, tokenTotal, zeroTokens, zeroUsage, type SessionFolder } from './fold.ts'
 import { loadCache, saveCache } from './cache.ts'
 import { registerCustomization } from './customization.ts'
@@ -24,7 +25,7 @@ export function allowedRequest(req: Pick<IncomingMessage, 'headers'>, port: numb
 }
 
 // Host revision strings are only comparable within a service instance.
-async function jsonlRevision(snapshot?: SessionPersistenceSnapshot): Promise<string | undefined> {
+async function jsonlRevision(snapshot?: SessionPersistenceSnapshot & { readonly location?: SessionLocation }): Promise<string | undefined> {
   const location = snapshot?.location
   if (snapshot?.formatStatus !== 'current' || location?.kind !== 'jsonl' || !isAbsolute(location.path)) return
   try {
@@ -245,15 +246,11 @@ export class DashboardReader {
     }
     const today = this.localHour(now).slice(0, 10)
     const fromDate = new Date(Date.parse(`${today}T12:00:00Z`) - (days - 1) * 86400000).toISOString().slice(0, 10)
-    const workspaces = this.ctx.workspaceRegistry.list().slice().sort((a, b) => b.path.length - a.path.length)
+    const projectOf = projectResolver(this.ctx.workspaceRegistry)
     const archived = new Set<string>(this.ctx.workspaceRegistry.archivedSessionIds)
     const tickets = new Map(this.tickets.filter(t => t.sessionId).map(t => [t.sessionId, t]))
     const rows: DashboardRow[] = []
     const history = new Map<string, Omit<UsageHistory, 'humanDays'> & { humanDays: Set<string> | null }>()
-    const projectOf = (id: string, cwd: string) => {
-      const ws = workspaces.find(ws => ws.sessionIds.includes(id as SessionId)) ?? workspaces.find(ws => cwd === ws.path || cwd.startsWith(`${ws.path}${sep}`))
-      return ws ? { projectId: String(ws.id), project: ws.title || basename(ws.path) } : { projectId: cwd || '__none', project: cwd ? basename(cwd) || cwd : '' }
-    }
     const makeRow = (row: FoldedSession, ticket?: Ticket): DashboardRow => {
       const { hours, lifetime, humanDays, ...facts } = row
       const cwd = row.cwd || ticket?.directory || '', project = projectOf(row.id, cwd), isArchived = archived.has(row.id)

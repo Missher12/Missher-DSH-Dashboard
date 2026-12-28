@@ -1,14 +1,14 @@
 # DSH 工作仪表盘
 
-**适配 DeepSeek Harness 0.3.0-rc.4**
+**支持 DeepSeek Harness 0.4.0-rc.1，兼容 0.3.0-rc.4。**
 
-0.4.10 在 macOS Intel 的隔离 DSH 0.3.0-rc.4 Web 宿主中验证了侧栏入口、项目筛选、缓存刷新、增量汇总和最近会话跳转。桌面端及其他平台尚未复测。
+0.5.1 修复了新版 DSH 中打开「工作仪表盘」时今天、近 7 天和近 30 天统计均可能加载失败的问题。仪表盘优先按宿主记录的会话归属识别项目。缺少归属时，再按目录匹配。界面、Rust 汇总模块和缓存格式保持不变。
 
-本版复用本地小时格式器，减少现有 Rust 汇总模块回调 JavaScript 时创建的临时对象。界面、Rust 模块和缓存格式不变。以 15 和 150 个模拟会话交替测试，纯汇总耗时中位数分别下降约 62% 和 68%。同一宿主内 150 个会话的空缓存读取从 1,202 降至 1,166 毫秒，缓存全命中从 22 增至 24 毫秒。结果受读盘和调度影响，不能据此推算页面整体提速。
+在 Intel Mac 的两个版本隔离 Web 宿主中，使用写入宿主的测试会话验证了三个时间范围、项目归属、归档、增量汇总和重启后的缓存读取。未使用真实用户对话，未覆盖 Windows。
 
 ![Dashboard · 工作仪表盘（品牌插画）](docs/images/cover-v2.png)
 
-`@missher/dsh-dashboard` 0.5.0，开发 SDK 为 DeepSeek Harness 0.2.1-rc.4。从 [v0.5.0 Release](https://github.com/Missher12/Missher-DSH-Dashboard/releases/tag/v0.5.0) 下载 `missher-dsh-dashboard-0.5.0.tgz`，在 DSH 插件管理页安装或更新并启用。从侧栏打开「工作仪表盘」，默认显示近 7 天。
+`@missher/dsh-dashboard` 0.5.1，开发 SDK 为 DeepSeek Harness 0.2.1-rc.4。从 [v0.5.1 Release](https://github.com/Missher12/Missher-DSH-Dashboard/releases/tag/v0.5.1) 下载 `missher-dsh-dashboard-0.5.1.tgz`，在 DSH 插件管理页安装或更新并启用。从侧栏打开「工作仪表盘」，默认显示近 7 天。
 
 ## 查看工作情况
 
@@ -54,4 +54,4 @@ pnpm pack --pack-destination dist
 
 开发提示：锁定的 SDK 0.2.1-rc.4 缺少会话文件位置的类型声明，单独执行 `pnpm run typecheck` 会报告 `SessionPersistenceSnapshot.location` 类型错误。
 
-在桌面插件管理页添加 `dist/missher-dsh-dashboard-0.5.0.tgz` 并启用。无需为其他插件更新或重新打包。
+在桌面插件管理页添加 `dist/missher-dsh-dashboard-0.5.1.tgz` 并启用。无需为其他插件更新或重新打包。
